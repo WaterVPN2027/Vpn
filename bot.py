@@ -15,6 +15,9 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    InlineQuery,
+    InlineQueryResultArticle,
+    InputTextMessageContent,
     LabeledPrice,
     Message,
     PreCheckoutQuery,
@@ -35,6 +38,8 @@ CARD_NUMBER = "2200 2492 0943 9287"
 PROMO_CODE = "water100%admin"
 SUB_DAYS = 30
 MAX_DEVICES = 3
+REF_BONUS_DAYS = int(os.getenv("REF_BONUS_DAYS", "7"))
+BOT_USERNAME = os.getenv("BOT_USERNAME", "Water_Official_VPN_bot")
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
@@ -59,7 +64,23 @@ def init_db():
             user_id INTEGER PRIMARY KEY,
             username TEXT,
             sub_until TEXT,
-            used_promo INTEGER DEFAULT 0
+            used_promo INTEGER DEFAULT 0,
+            referred_by INTEGER
+        )
+        """
+    )
+    cur.execute("PRAGMA table_info(users)")
+    existing_cols = {r[1] for r in cur.fetchall()}
+    if "referred_by" not in existing_cols:
+        cur.execute("ALTER TABLE users ADD COLUMN referred_by INTEGER")
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS referral_bonuses (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            referrer_id INTEGER NOT NULL,
+            referred_id INTEGER NOT NULL UNIQUE,
+            bonus_days INTEGER NOT NULL,
+            created_at TEXT NOT NULL
         )
         """
     )
@@ -149,6 +170,69 @@ def extend_subscription(user_id: int, days: int):
     conn.commit()
     conn.close()
     return new_until
+
+
+def set_referrer_if_empty(user_id: int, referrer_id: int):
+    if user_id == referrer_id or referrer_id <= 0:
+        return
+    upsert_user(user_id, "User")
+    conn = sqlite3.connect("bot_db.db")
+    cur = conn.cursor()
+    cur.execute("SELECT referred_by FROM users WHERE user_id = ?", (user_id,))
+    row = cur.fetchone()
+    if row and row[0] is None:
+        cur.execute("UPDATE users SET referred_by = ? WHERE user_id = ?", (referrer_id, user_id))
+    conn.commit()
+    conn.close()
+
+
+def get_referral_stats(user_id: int) -> tuple[int, int, int]:
+    conn = sqlite3.connect("bot_db.db")
+    cur = conn.cursor()
+    cur.execute("SELECT COUNT(*) FROM users WHERE referred_by = ?", (user_id,))
+    invited_count = int(cur.fetchone()[0] or 0)
+    cur.execute(
+        "SELECT COUNT(*), COALESCE(SUM(bonus_days), 0) FROM referral_bonuses WHERE referrer_id = ?",
+        (user_id,),
+    )
+    paid_refs, bonus_days = cur.fetchone()
+    conn.close()
+    return invited_count, int(paid_refs or 0), int(bonus_days or 0)
+
+
+async def award_referral_bonus_if_eligible(referred_user_id: int):
+    conn = sqlite3.connect("bot_db.db")
+    cur = conn.cursor()
+    cur.execute("SELECT referred_by FROM users WHERE user_id = ?", (referred_user_id,))
+    row = cur.fetchone()
+    if not row or not row[0]:
+        conn.close()
+        return
+    referrer_id = int(row[0])
+    cur.execute("SELECT 1 FROM referral_bonuses WHERE referred_id = ?", (referred_user_id,))
+    already_awarded = cur.fetchone() is not None
+    if already_awarded:
+        conn.close()
+        return
+    cur.execute(
+        "INSERT INTO referral_bonuses (referrer_id, referred_id, bonus_days, created_at) VALUES (?, ?, ?, ?)",
+        (referrer_id, referred_user_id, REF_BONUS_DAYS, datetime.now().isoformat()),
+    )
+    conn.commit()
+    conn.close()
+
+    ref_until = extend_subscription(referrer_id, REF_BONUS_DAYS)
+    try:
+        await bot.send_message(
+            referrer_id,
+            f"🎁 <b>Реферальный бонус!</b>\n"
+            f"Твой приглашённый друг (ID: <code>{referred_user_id}</code>) оформил подписку.\n"
+            f"Тебе начислено <b>+{REF_BONUS_DAYS} дней</b> к подписке WaterVPN "
+            f"(активна до <b>{ref_until.strftime('%d.%m.%Y %H:%M')}</b>).",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
 
 
 def revoke_subscription(user_id: int):
@@ -246,7 +330,7 @@ def record_card_payment(user_id: int, username: str, amount_rub: int, status: st
         """
         INSERT INTO card_payments (user_id, username, amount_rub, status, moderator_id, created_at)
         VALUES (?, ?, ?, ?, ?, ?)
-        """
+        """,
         (user_id, username, amount_rub, status, mod_id, datetime.now().isoformat()),
     )
     conn.commit()
@@ -282,7 +366,7 @@ def get_monthly_card_stats() -> tuple[int, int, datetime]:
         SELECT COUNT(*), COALESCE(SUM(amount_rub), 0)
         FROM card_payments
         WHERE status = 'approved' AND created_at >= ?
-        """
+        """,
         (reset_at.isoformat(),),
     )
     count_paid, total_rub = cur.fetchone()
@@ -367,7 +451,10 @@ def main_menu_kb():
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="📊 Статус и подписка", callback_data="sub_manage")],
-            [InlineKeyboardButton(text="📱 Мои устройства", callback_data="devices_menu")],
+            [
+                InlineKeyboardButton(text="📱 Мои устройства", callback_data="devices_menu"),
+                InlineKeyboardButton(text="👥 Рефералы", callback_data="ref_menu"),
+            ],
             [
                 InlineKeyboardButton(
                     text=f"💳 Купить ({RUB_PRICE} ₽ / {STARS_PRICE} ⭐ / {TON_PRICE} TON)",
@@ -459,9 +546,7 @@ def mod_panel_kb():
             [InlineKeyboardButton(text="🔄 Сбросить счётчик за месяц", callback_data="mod_reset_month")],
         ]
     )
-
-
-@router.message(CommandStart())
+    @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
     upsert_user(message.from_user.id, message.from_user.username or "NoUsername")
@@ -823,7 +908,223 @@ async def cb_pay_approve(callback: CallbackQuery):
     except Exception:
         pass
     await callback.answer("Оплата одобрена")
-    
+
+
+@router.callback_query(F.data.startswith("pay_no_"))
+async def cb_pay_reject(callback: CallbackQuery):
+    if not is_mod_or_admin(callback.from_user.id):
+        await callback.answer("Недостаточно прав", show_alert=True)
+        return
+
+    target_id = int(callback.data.removeprefix("pay_no_"))
+    record_card_payment(
+        target_id,
+        callback.from_user.username or "Mod",
+        RUB_PRICE,
+        "rejected",
+        callback.from_user.id,
+    )
+    await callback.message.edit_caption(
+        caption=(callback.message.caption or "") + f"\n\n❌ <b>ОТКЛОНЕНО</b> | ID: <code>{callback.from_user.id}</code>",
+        parse_mode="HTML",
+    )
+    try:
+        await bot.send_message(
+            target_id,
+            "❌ <b>Оплата не подтверждена</b>\n\n"
+            "Чек отклонён. Если произошла ошибка — напиши в поддержку.",
+            parse_mode="HTML",
+            reply_markup=main_menu_kb(),
+        )
+    except Exception:
+        pass
+    await callback.answer("Оплата отклонена")@router.message(Command("mod"))
+async def cmd_mod(message: Message):
+    if not is_mod_or_admin(message.from_user.id):
+        return
+    if GROUP_CHAT_ID and message.chat.id != GROUP_CHAT_ID and not is_admin(message.from_user.id):
+        return
+
+    paid_count, total_rub, reset_at = get_monthly_card_stats()
+    await message.answer(
+        f"🛡 <b>Панель модерации и оплат по карте</b>\n\n"
+        f"💳 Оплачено за текущий период: <b>{paid_count}</b> чеков\n"
+        f"💰 Сумма за текущий период: <b>{total_rub} ₽</b>\n"
+        f"🗓 Отсчёт с: <b>{reset_at.strftime('%d.%m.%Y %H:%M')}</b>",
+        parse_mode="HTML",
+        reply_markup=mod_panel_kb(),
+    )
+
+
+@router.callback_query(F.data == "mod_reset_month")
+async def cb_mod_reset_month(callback: CallbackQuery):
+    if not is_mod_or_admin(callback.from_user.id):
+        await callback.answer("Недостаточно прав", show_alert=True)
+        return
+    reset_monthly_card_stats()
+    paid_count, total_rub, reset_at = get_monthly_card_stats()
+    await callback.message.edit_text(
+        f"🛡 <b>Панель модерации и оплат по карте</b>\n\n"
+        f"💳 Оплачено за текущий период: <b>{paid_count}</b> чеков\n"
+        f"💰 Сумма за текущий период: <b>{total_rub} ₽</b>\n"
+        f"🗓 Счётчик сброшен: <b>{reset_at.strftime('%d.%m.%Y %H:%M')}</b>",
+        parse_mode="HTML",
+        reply_markup=mod_panel_kb(),
+    )
+    await callback.answer("Счётчик за месяц сброшен")
+
+
+@router.callback_query(F.data == "buy_stars")
+async def cb_buy_stars(callback: CallbackQuery):
+    try:
+        await callback.message.delete()
+    except Exception:
+        pass
+    await callback.answer()
+    prices = [LabeledPrice(label="Подписка WaterVPN (30 дней)", amount=STARS_PRICE)]
+    await bot.send_invoice(
+        chat_id=callback.from_user.id,
+        title="Подписка WaterVPN на 1 месяц",
+        description=f"Подписка WaterVPN (VLESS + Reality) на {SUB_DAYS} дней, до {MAX_DEVICES} устройств.",
+        payload="sub_30_days",
+        currency="XTR",
+        prices=prices,
+    )
+
+
+@router.pre_checkout_query()
+async def process_pre_checkout(pre_checkout_query: PreCheckoutQuery):
+    await bot.answer_pre_checkout_query(pre_checkout_query.id, ok=True)
+
+
+@router.message(F.successful_payment)
+async def process_successful_payment(message: Message):
+    new_until = extend_subscription(message.from_user.id, SUB_DAYS)
+    await message.answer(
+        f"🎉 Оплата прошла успешно! Подписка <b>WaterVPN</b> активна до: "
+        f"<b>{new_until.strftime('%d.%m.%Y %H:%M')}</b>\n\n"
+        f"{SUBSCRIPTION_LINK_NOTE}",
+        parse_mode="HTML",
+        reply_markup=main_menu_kb(),
+    )
+    await send_to_staff_or_group(
+        f"💰 <b>Новая оплата (Stars)!</b>\n"
+        f"Пользователь: @{html.escape(message.from_user.username or 'NoUsername')} "
+        f"(ID: <code>{message.from_user.id}</code>)\n"
+        f"Сумма: {STARS_PRICE} ⭐"
+    )
+
+
+@router.callback_query(F.data == "enter_promo")
+async def cb_enter_promo(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(BotStates.waiting_for_promo)
+    await replace_msg(
+        callback,
+        "🎟 Введите ваш промокод ответным сообщением:",
+        reply_markup=back_kb(),
+    )
+    await callback.answer()
+
+
+@router.message(BotStates.waiting_for_promo)
+async def process_promo(message: Message, state: FSMContext):
+    user = get_user(message.from_user.id)
+    if message.text and message.text.strip() == PROMO_CODE:
+        if user and user[3] == 1:
+            await message.answer(
+                "⚠️ Вы уже использовали этот промокод.", reply_markup=main_menu_kb()
+            )
+        else:
+            mark_promo_used(message.from_user.id)
+            new_until = extend_subscription(message.from_user.id, SUB_DAYS)
+            await message.answer(
+                f"✅ Промокод активирован! Подписка <b>WaterVPN</b> выдана на 1 месяц "
+                f"(до <b>{new_until.strftime('%d.%m.%Y %H:%M')}</b>).\n\n"
+                f"{SUBSCRIPTION_LINK_NOTE}",
+                parse_mode="HTML",
+                reply_markup=main_menu_kb(),
+            )
+            await send_to_staff_or_group(
+                f"🎟 Активирован промокод <code>{html.escape(PROMO_CODE)}</code>!\n"
+                f"Юзер: @{html.escape(message.from_user.username or 'NoUsername')} "
+                f"(ID: <code>{message.from_user.id}</code>)"
+            )
+    else:
+        await message.answer(
+            "❌ Неверный промокод. Попробуйте ещё раз или вернитесь в меню.",
+            reply_markup=back_kb(),
+        )
+        return
+    await state.clear()
+
+
+@router.callback_query(F.data == "support")
+async def cb_support(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(BotStates.waiting_for_support_msg)
+    await replace_msg(
+        callback,
+        "🆘 Напишите ваш вопрос или сообщение, и я передам его команде поддержки:",
+        reply_markup=back_kb(),
+    )
+    await callback.answer()
+
+
+@router.message(BotStates.waiting_for_support_msg)
+async def process_support_msg(message: Message, state: FSMContext):
+    await state.clear()
+    safe_text = html.escape(message.text or "")
+    safe_user = html.escape(message.from_user.username or "NoUsername")
+    reply_kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="↩️ Ответить пользователю",
+                    callback_data=f"reply_{message.from_user.id}",
+                )
+            ]
+        ]
+    )
+    await send_to_staff_or_group(
+        f"📩 <b>Новое сообщение в поддержку!</b>\n"
+        f"От: @{safe_user} (ID: <code>{message.from_user.id}</code>)\n\n"
+        f"Текст:\n{safe_text}",
+        reply_markup=reply_kb,
+    )
+    await message.answer(
+        "✅ Ваше сообщение отправлено в поддержку! Ожидайте ответа.",
+        reply_markup=main_menu_kb(),
+    )
+
+
+@router.message(Command("admin"))
+async def cmd_admin(message: Message, state: FSMContext):
+    if not is_admin(message.from_user.id):
+        return
+    if GROUP_CHAT_ID and message.chat.id == GROUP_CHAT_ID:
+        paid_count, total_rub, reset_at = get_monthly_card_stats()
+        total_users, active_subs = get_stats()
+        await message.answer(
+            f"🛠 <b>Админ-сводка в группе WaterVPN</b>\n\n"
+            f"👥 Всего пользователей: <b>{total_users}</b>\n"
+            f"✅ Активных подписок: <b>{active_subs}</b>\n"
+            f"💳 Оплат по карте за период: <b>{paid_count}</b> ({total_rub} ₽)\n"
+            f"🗓 Отсчёт с: <b>{reset_at.strftime('%d.%m.%Y %H:%M')}</b>",
+            parse_mode="HTML",
+            reply_markup=mod_panel_kb(),
+        )
+        return
+
+    await state.clear()
+    total_users, active_subs = get_stats()
+    await message.answer(
+        f"🛠 <b>Админ-меню WaterVPN</b>\n\n"
+        f"👥 Всего пользователей: <b>{total_users}</b>\n"
+        f"✅ Активных подписок: <b>{active_subs}</b>",
+        parse_mode="HTML",
+        reply_markup=admin_menu_kb(),
+    )
+
+
 @router.callback_query(F.data == "adm_menu")
 async def cb_adm_menu(callback: CallbackQuery, state: FSMContext):
     if not is_admin(callback.from_user.id):
@@ -1048,4 +1349,5 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+    
     
