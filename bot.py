@@ -537,6 +537,12 @@ def admin_back_kb():
         inline_keyboard=[
             [InlineKeyboardButton(text="🛠 В админ-меню", callback_data="adm_menu")]
         ]
+    )    
+def admin_back_kb():
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="🛠 В админ-меню", callback_data="adm_menu")]
+        ]
     )
 
 
@@ -546,6 +552,10 @@ def mod_panel_kb():
             [InlineKeyboardButton(text="🔄 Сбросить счётчик за месяц", callback_data="mod_reset_month")],
         ]
     )
+
+
+@router.message(CommandStart())
+async def cmd_start(message: Message, state: FSMContext):
     @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
