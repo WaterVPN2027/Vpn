@@ -5,6 +5,7 @@ import os
 import sqlite3
 from datetime import datetime, timedelta
 
+import aiohttp
 from aiohttp import web
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.filters import Command, CommandStart
@@ -41,14 +42,14 @@ def init_db():
     conn = sqlite3.connect("bot_db.db")
     cur = conn.cursor()
     cur.execute(
-        '''
+        """
         CREATE TABLE IF NOT EXISTS users (
             user_id INTEGER PRIMARY KEY,
             username TEXT,
             sub_until TEXT,
             used_promo INTEGER DEFAULT 0
         )
-        '''
+        """
     )
     conn.commit()
     conn.close()
@@ -168,7 +169,7 @@ async def create_ton_invoice(user_id: int, amount_ton: str, description: str) ->
         "description": description,
         "payload": f"sub_{SUB_DAYS}d_{user_id}",
     }
-    async with web.ClientSession() as session:
+    async with aiohttp.ClientSession() as session:
         async with session.post(url, headers=headers, json=payload, timeout=15) as resp:
             data = await resp.json()
             if not data.get("ok"):
@@ -180,7 +181,7 @@ async def get_ton_invoice(invoice_id: int | str) -> dict | None:
     url = f"{CRYPTO_BOT_API_URL.rstrip('/')}/getInvoices"
     headers = {"Crypto-Pay-API-Token": CRYPTO_BOT_TOKEN}
     params = {"invoice_ids": str(invoice_id)}
-    async with web.ClientSession() as session:
+    async with aiohttp.ClientSession() as session:
         async with session.get(url, headers=headers, params=params, timeout=15) as resp:
             data = await resp.json()
             if not data.get("ok"):
@@ -297,6 +298,257 @@ async def cb_back_main(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await replace_msg(
         callback,
+        "<b>WaterVPN</b> — главное меню. Выбери нужный раздел:",
+        reply_markup=main_menu_kb(),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "sub_manage")
+async def cb_sub_manage(callback: CallbackQuery):
+    user = get_user(callback.from_user.id)
+    active, sub_status = has_active_sub(user)
+
+    text = (
+        f"📊 <b>Статус и управление подпиской</b>\n\n"
+        f"🆔 ID: <code>{callback.from_user.id}</code>\n"
+        f"📅 Статус: {sub_status}\n"
+        f"🌐 Серверы: 3 сервера в 1 ссылке подписки (Happ / Insy)\n"
+        f"📱 Лимит: до 3 устройств на одну подписку"
+    )
+    await replace_msg(callback, text, reply_markup=sub_manage_kb(active))
+    await callback.answer()
+
+
+@router.callback_query(F.data == "servers_menu")
+async def cb_servers_menu(callback: CallbackQuery):
+    text = (
+        "🌐 <b>3 сервера в одной ссылке подписки (Happ / Insy)</b>\n\n"
+        "Все 3 сервера добавляются в клиент одной ссылкой подписки — по отдельности "
+        "подключать их не нужно:\n\n"
+        "• <b>🇳🇱 Нидерланды</b> — универсальный сервер для повседневного использования "
+        "(YouTube, Instagram, Telegram), низкая задержка из России.\n"
+        "• <b>📺 YouTube (до 10 Гбит/с)</b> — оптимизирован под видеотрафик и стриминг: "
+        "4K без буферизации, стабильная скорость вечером.\n"
+        "• <b>🎄 С Новым 2027!</b> — праздничный сервер-заглушка, рекламная витрина."
+    )
+    await replace_msg(callback, text, reply_markup=back_kb())
+    await callback.answer()
+
+
+@router.callback_query(F.data == "get_link")
+async def cb_get_link(callback: CallbackQuery):
+    user = get_user(callback.from_user.id)
+    active, sub_status = has_active_sub(user)
+
+    if not active:
+        await replace_msg(
+            callback,
+            f"🔒 <b>Подписка не активна</b> ({sub_status})\n\n"
+            "Оформи подписку или активируй промокод, чтобы открыть доступ к ссылке подписки.",
+            reply_markup=sub_manage_kb(False),
+        )
+        await callback.answer()
+        return
+
+    await replace_msg(
+        callback,
+        f"🔗 <b>Ссылка подписки (Happ / Insy)</b>\n\n"
+        f"Формат: 1 ссылка подписки на 3 сервера (отдельно подключать не нужно)\n"
+        f"Протокол: VLESS + Reality\n\n"
+        f"{SUBSCRIPTION_LINK_NOTE}",
+        reply_markup=sub_manage_kb(True),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "about")
+async def cb_about(callback: CallbackQuery):
+    text = (
+        "<b>WaterVPN — VPN для обхода блокировок</b>\n\n"
+        "WaterVPN — это подписка на стабильный доступ к интернету без ограничений. "
+        "Мы используем протокол <b>VLESS + Reality</b>: трафик маскируется под обычный "
+        "HTTPS-запрос к легитимному сайту, поэтому DPI не видит сигнатур VPN и не блокирует соединение.\n\n"
+        "<b>Особенности:</b>\n"
+        "• Маскировка VLESS + Reality — трафик неотличим от обычного HTTPS.\n"
+        "• 3 сервера в 1 ссылке подписки для Happ / Insy — не нужно настраивать каждый по отдельности.\n"
+        "• Серверы в Нидерландах и выделенный поток под YouTube со скоростью до 10 Гбит/с.\n"
+        "• Без логов — не храним историю посещений и не передаём данные третьим лицам.\n"
+        "• До 3 устройств на одну подписку.\n"
+        "• Замена IP при блокировке — оперативно обновляем конфигурацию подписки.\n\n"
+        f"<b>Цена:</b> {RUB_PRICE} ₽, {STARS_PRICE} ⭐ или {TON_PRICE} TON в месяц."
+    )
+    await replace_msg(callback, text, reply_markup=back_kb())
+    await callback.answer()
+
+
+@router.callback_query(F.data == "pay_menu")
+async def cb_pay_menu(callback: CallbackQuery):
+    await replace_msg(
+        callback,
+        "💳 <b>Оплата подписки WaterVPN (30 дней)</b>\n\n"
+        "Все 3 сервера идут в одной ссылке подписки для Happ / Insy. Выбери удобный способ оплаты:",
+        reply_markup=pay_menu_kb(),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "pay_card")
+async def cb_pay_card(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(BotStates.waiting_for_receipt)
+    text = (
+        f"💳 <b>Оплата переводом на карту</b>\n\n"
+        f"Сумма: <b>{RUB_PRICE} ₽</b>\n"
+        f"Номер карты (нажми, чтобы скопировать):\n"
+        f"<code>{CARD_NUMBER}</code>\n\n"
+        "📸 После перевода <b>отправь скриншот чека</b> прямо в этот чат. "
+        "Администратор проверит оплату и активирует подписку."
+    )
+    await replace_msg(callback, text, reply_markup=back_kb())
+    await callback.answer()
+
+
+@router.callback_query(F.data == "pay_ton")
+async def cb_pay_ton(callback: CallbackQuery):
+    user_id = callback.from_user.id
+    username = html.escape(callback.from_user.username or "NoUsername")
+    description = f"WaterVPN ({SUB_DAYS} дн., 3 сервера в 1 ссылке для Happ / Insy)"
+
+    try:
+        invoice = await create_ton_invoice(user_id=user_id, amount_ton=TON_PRICE, description=description)
+    except Exception as e:
+        logging.error("Failed to create TON invoice via Crypto Pay API: %s", e)
+        await replace_msg(
+            callback,
+            f"❌ <b>Не удалось создать счёт в TON</b>\n\n"
+            f"Проверь <code>CRYPTO_BOT_TOKEN</code> и <code>CRYPTO_BOT_API_URL</code>. "
+            f"Ошибка: <code>{html.escape(str(e))}</code>",
+            reply_markup=pay_menu_kb(),
+        )
+        await callback.answer()
+        return
+
+    pay_url = invoice.get("pay_url") or invoice.get("bot_invoice_url") or ""
+    raw_invoice_id = str(invoice.get("invoice_id", ""))
+    invoice_id = html.escape(raw_invoice_id)
+
+    kb_rows = []
+    if pay_url:
+        kb_rows.append([InlineKeyboardButton(text="💎 Оплатить в кошельке (TON)", url=pay_url)])
+    if raw_invoice_id:
+        kb_rows.append([InlineKeyboardButton(text="🔄 Проверить оплату", callback_data=f"check_ton_{raw_invoice_id}")])
+    kb_rows.append([InlineKeyboardButton(text="⬅️ Назад к способам оплаты", callback_data="pay_menu")])
+
+    await replace_msg(
+        callback,
+        f"💎 <b>Счёт на оплату в TON</b>\n\n"
+        f"Сумма: <b>{TON_PRICE} TON</b>\n"
+        f"Срок подписки: <b>{SUB_DAYS} дней</b> (3 сервера в 1 ссылке для Happ / Insy)\n"
+        f"ID счёта: <code>{invoice_id}</code>\n\n"
+        "Оплати счёт по кнопке ниже, затем нажми <b>«Проверить оплату»</b>.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=kb_rows),
+    )
+    try:
+        await bot.send_message(
+            ADMIN_ID,
+            f"💎 <b>Выписан счёт в TON</b>\n"
+            f"Пользователь: @{username} (ID: <code>{user_id}</code>)\n"
+            f"Сумма: {TON_PRICE} TON | Invoice ID: <code>{invoice_id}</code>",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("check_ton_"))
+async def cb_check_ton(callback: CallbackQuery):
+    invoice_id = callback.data.removeprefix("check_ton_")
+    try:
+        invoice = await get_ton_invoice(invoice_id)
+    except Exception as e:
+        logging.error("Failed to check TON invoice %s: %s", invoice_id, e)
+        await callback.answer("Ошибка проверки счёта", show_alert=True)
+        return
+
+    if not invoice:
+        await callback.answer("Счёт не найден", show_alert=True)
+        return
+
+    status = invoice.get("status")
+    if status == "paid":
+        new_until = extend_subscription(callback.from_user.id, SUB_DAYS)
+        await replace_msg(
+            callback,
+            f"🎉 <b>Оплата в TON подтверждена!</b>\n"
+            f"Подписка <b>WaterVPN</b> (3 сервера в 1 ссылке для Happ / Insy) активна до: "
+            f"<b>{new_until.strftime('%d.%m.%Y %H:%M')}</b>\n\n"
+            f"{SUBSCRIPTION_LINK_NOTE}",
+            reply_markup=main_menu_kb(),
+        )
+        try:
+            await bot.send_message(
+                ADMIN_ID,
+                f"💎 <b>Оплачен счёт TON!</b>\n"
+                f"Пользователь: @{html.escape(callback.from_user.username or 'NoUsername')} "
+                f"(ID: <code>{callback.from_user.id}</code>)\n"
+                f"Сумма: {TON_PRICE} TON | Invoice ID: <code>{html.escape(str(invoice_id))}</code>",
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+        await callback.answer("Подписка активирована!")
+    elif status == "active":
+        await callback.answer("Счёт ещё не оплачен. Заверши оплату и нажми проверить снова.", show_alert=True)
+    else:
+        await callback.answer(f"Статус счёта: {status}", show_alert=True)
+
+
+@router.message(BotStates.waiting_for_receipt, F.photo)
+async def process_receipt_photo(message: Message, state: FSMContext):
+    await state.clear()
+    photo_id = message.photo[-1].file_id
+    username = html.escape(message.from_user.username or "NoUsername")
+    user_id = message.from_user.id
+
+    admin_kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ Одобрить (+30 дн.)", callback_data=f"pay_ok_{user_id}"),
+                InlineKeyboardButton(text="❌ Отклонить", callback_data=f"pay_no_{user_id}"),
+            ]
+        ]
+    )
+
+    await bot.send_photo(
+        ADMIN_ID,
+        photo=photo_id,
+        caption=(
+            f"🧾 <b>Новый чек на проверку!</b>\n\n"
+            f"Пользователь: @{username}\n"
+            f"ID: <code>{user_id}</code>\n"
+            f"Сумма: {RUB_PRICE} ₽"
+        ),
+        parse_mode="HTML",
+        reply_markup=admin_kb,
+    )
+    await message.answer(
+        "✅ Скриншот отправлен администратору на проверку! Как только оплата подтвердится, бот пришлёт уведомление.",
+        reply_markup=main_menu_kb(),
+    )
+
+
+@router.message(BotStates.waiting_for_receipt)
+async def process_receipt_not_photo(message: Message):
+    await message.answer(
+        "⚠️ Пожалуйста, отправь именно <b>фото/скриншот</b> чека об оплате или вернись в меню.",
+        parse_mode="HTML",
+        reply_markup=back_kb(),
+    )
+
+
+@router.callback_query(F.data.startswith("pay_ok_"))
+async def cb_pay_app       callback,
         "<b>WaterVPN</b> — главное меню. Выбери нужный раздел:",
         reply_markup=main_menu_kb(),
     )
