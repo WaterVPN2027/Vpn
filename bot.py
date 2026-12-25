@@ -547,7 +547,7 @@ async def process_receipt_not_photo(message: Message):
 
 
 @router.callback_query(F.data.startswith("pay_ok_"))
-async def cb_pay_approve(callback: Callback Query):
+async def cb_pay_approve(callback: CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
         await callback.answer()
         return
