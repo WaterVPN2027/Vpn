@@ -537,12 +537,6 @@ def admin_back_kb():
         inline_keyboard=[
             [InlineKeyboardButton(text="🛠 В админ-меню", callback_data="adm_menu")]
         ]
-    )    
-def admin_back_kb():
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="🛠 В админ-меню", callback_data="adm_menu")]
-        ]
     )
 
 
@@ -555,8 +549,6 @@ def mod_panel_kb():
 
 
 @router.message(CommandStart())
-async def cmd_start(message: Message, state: FSMContext):
-    @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
     upsert_user(message.from_user.id, message.from_user.username or "NoUsername")
@@ -948,7 +940,10 @@ async def cb_pay_reject(callback: CallbackQuery):
         )
     except Exception:
         pass
-    await callback.answer("Оплата отклонена")@router.message(Command("mod"))
+    await callback.answer("Оплата отклонена")
+
+
+@router.message(Command("mod"))
 async def cmd_mod(message: Message):
     if not is_mod_or_admin(message.from_user.id):
         return
@@ -1359,5 +1354,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-    
-    
