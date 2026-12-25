@@ -588,7 +588,20 @@ async def cb_sub_manage(callback: CallbackQuery):
     )
     await replace_msg(callback, text, reply_markup=sub_manage_kb(active))
     await callback.answer()
-F.data == "servers_menu")
+@router.callback_query(F.data == "servers_menu")
+async def cb_servers_menu(callback: CallbackQuery):
+    text = (
+        "🌐 <b>3 сервера в одной ссылке подписки (Happ / Insy)</b>\n\n"
+        "Все 3 сервера добавляются в клиент одной ссылкой подписки — по отдельности "
+        "подключать их не нужно:\n\n"
+        "• <b>🇳🇱 Нидерланды</b> — универсальный сервер для повседневного использования "
+        "(YouTube, Instagram, Telegram), низкая задержка из России.\n"
+        "• <b>📺 YouTube (до 10 Гбит/с)</b> — оптимизирован под видеотрафик и стриминг: "
+        "4K без буферизации, стабильная скорость вечером.\n"
+        "• <b>🎄 С Новым 2027!</b> — праздничный сервер-заглушка, рекламная витрина."
+    )
+    await replace_msg(callback, text, reply_markup=back_kb())
+    await callback.answer()
 async def cb_servers_menu(callback: CallbackQuery):
     text = (
         "🌐 <b>3 сервера в одной ссылке подписки (Happ / Insy)</b>\n\n"
