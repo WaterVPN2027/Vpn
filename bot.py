@@ -33,9 +33,9 @@ MOD_IDS = {int(x.strip()) for x in MOD_IDS_RAW.split(",") if x.strip().isdigit()
 
 STARS_PRICE = 100
 RUB_PRICE = 99
-TON_PRICE = os.getenv("TON_PRICE", "1.2")
+TON_PRICE = os.getenv("TON_PRICE", "0.1")
 CARD_NUMBER = "2200 2492 0943 9287"
-PROMO_CODE = "water100%admin"
+PROMO_CODE = "wateradmin"
 SUB_DAYS = 30
 MAX_DEVICES = 3
 REF_BONUS_DAYS = int(os.getenv("REF_BONUS_DAYS", "7"))
