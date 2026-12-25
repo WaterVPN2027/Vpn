@@ -571,7 +571,33 @@ async def cb_pay_approve(callback: CallbackQuery):
     except Exception:
         pass
     await callback.answer("Оплата одобрена")
-    @router.callback_query(F.data == "buy_stars")
+
+
+@router.callback_query(F.data.startswith("pay_no_"))
+async def cb_pay_reject(callback: CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer()
+        return
+
+    target_id = int(callback.data.removeprefix("pay_no_"))
+    await callback.message.edit_caption(
+        caption=(callback.message.caption or "") + "\n\n❌ <b>ОТКЛОНЕНО</b>",
+        parse_mode="HTML",
+    )
+    try:
+        await bot.send_message(
+            target_id,
+            "❌ <b>Оплата не подтверждена</b>\n\n"
+            "Администратор отклонил чек. Если произошла ошибка — напиши в поддержку.",
+            parse_mode="HTML",
+            reply_markup=main_menu_kb(),
+        )
+    except Exception:
+        pass
+    await callback.answer("Оплата отклонена")
+
+
+@router.callback_query(F.data == "buy_stars")
 async def cb_buy_stars(callback: CallbackQuery):
     try:
         await callback.message.delete()
