@@ -543,16 +543,35 @@ async def process_receipt_not_photo(message: Message):
     await message.answer(
         "⚠️ Пожалуйста, отправь именно <b>фото/скриншот</b> чека об оплате или вернись в меню.",
         parse_mode="HTML",
-        reply_markup=back_kb(),
+                reply_markup=back_kb(),
     )
 
 
 @router.callback_query(F.data.startswith("pay_ok_"))
-async def cb_pay_app       callback,
-        "<b>WaterVPN</b> — главное меню. Выбери нужный раздел:",
-        reply_markup=main_menu_kb(),
+async def cb_pay_approve(callback: CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer()
+        return
+
+    target_id = int(callback.data.removeprefix("pay_ok_"))
+    new_until = extend_subscription(target_id, SUB_DAYS)
+    await callback.message.edit_caption(
+        caption=(callback.message.caption or "") + f"\n\n✅ <b>ОДОБРЕНО</b> (до {new_until.strftime('%d.%m.%Y %H:%M')})",
+        parse_mode="HTML",
     )
-    await callback.answer()
+    try:
+        await bot.send_message(
+            target_id,
+            f"🎉 <b>Оплата подтверждена!</b>\n"
+            f"Твоя подписка WaterVPN (3 сервера в 1 ссылке для Happ / Insy) активна до: "
+            f"<b>{new_until.strftime('%d.%m.%Y %H:%M')}</b>\n\n"
+            f"{SUBSCRIPTION_LINK_NOTE}",
+            parse_mode="HTML",
+            reply_markup=main_menu_kb(),
+        )
+    except Exception:
+        pass
+    await callback.answer("Оплата одобрена")
 
 
 @router.callback_query(F.data == "sub_manage")
@@ -569,9 +588,7 @@ async def cb_sub_manage(callback: CallbackQuery):
     )
     await replace_msg(callback, text, reply_markup=sub_manage_kb(active))
     await callback.answer()
-
-
-@router.callback_query(F.data == "servers_menu")
+F.data == "servers_menu")
 async def cb_servers_menu(callback: CallbackQuery):
     text = (
         "🌐 <b>3 сервера в одной ссылке подписки (Happ / Insy)</b>\n\n"
